@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import express from 'express';
 import Admin from '../models/Admin.js';
 import Product from '../models/Product.js';
@@ -5,11 +6,20 @@ import Order from '../models/Order.js';
 import User from '../models/User.js';
 import bcrypt from 'bcryptjs';
 import { protect } from '../middleware/adminAuth.js';
+import {
+    issueEmailOtp,
+    verifyEmailOtpCode,
+    normalizeEmail,
+    isValidEmail,
+} from '../utils/emailOtpService.js';
 import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
 
 const router = express.Router();
+
+const getAllowedAdminEmail = () =>
+    (process.env.ADMIN_ALLOWED_EMAIL || 'anikeshraj001@gmail.com').trim().toLowerCase();
 
 // Multer Config
 const storage = multer.memoryStorage();
@@ -38,186 +48,145 @@ router.get('/', (req, res) => {
     res.redirect('/admin/login');
 });
 
-// Login Page
-router.get('/login', async (req, res) => {
-    if (req.session.admin) {
+// Login Page (Single allowlisted Gmail, OTP-only)
+router.get('/login', (req, res) => {
+    const allowedEmail = getAllowedAdminEmail();
+    if (req.session?.admin && req.session.admin.email?.toLowerCase() === allowedEmail) {
         return res.redirect('/admin/dashboard');
     }
-    const adminExists = await Admin.findOne({}).lean();
-    res.render('admin/login', { error: null, adminExists: !!adminExists, title: 'Login' });
+    res.render('admin/login', { error: null, title: 'Login' });
 });
 
-// OTP Store for Admins (in-memory mapping: email -> { otp, expiresAt })
-const adminOtpStore = new Map();
-
-// Generate Random OTP Function
-function generateOtp() {
-    return Math.floor(100000 + Math.random() * 900000).toString();
-}
-
-// Login Action (Step 1 -> Sends OTP)
+// Login Action (Step 1 -> Allowlist check + sends real Email OTP)
 router.post('/login', async (req, res) => {
-    const { email, password } = req.body;
-    try {
-        const admin = await Admin.findOne({ email }).lean();
-        if (admin && (await bcrypt.compare(password, admin.password))) {
-            const otp = generateOtp();
-            const expiresAt = Date.now() + 5 * 60 * 1000;
-            adminOtpStore.set(email, { otp, expiresAt });
+    const allowedEmail = getAllowedAdminEmail();
+    const enteredEmail = normalizeEmail(req.body.email);
 
-            req.session.pendingAdminLogin = { email }; // Save pending status
-            req.session.save((err) => {
-                if (err) console.error('Session error storing pending login:', err);
-                res.redirect('/admin/verify-login-otp');
-            });
-        } else {
-            const adminExists = await Admin.findOne({}).lean();
-            res.render('admin/login', { error: 'Invalid credentials', adminExists: !!adminExists, title: 'Login' });
-        }
+    if (!isValidEmail(enteredEmail)) {
+        return res.status(400).render('admin/login', {
+            error: 'Please enter a valid email address.',
+            title: 'Login',
+        });
+    }
+
+    if (enteredEmail !== allowedEmail) {
+        return res.status(403).render('admin/login', {
+            error: 'Access denied. Only the authorized admin email is allowed to sign in.',
+            title: 'Login',
+        });
+    }
+
+    try {
+        await issueEmailOtp({
+            email: allowedEmail,
+            name: 'Admin',
+            purpose: 'admin-login',
+        });
+
+        req.session.pendingAdminLogin = { email: allowedEmail };
+        req.session.save((err) => {
+            if (err) console.error('Session error storing pending admin login:', err);
+            res.redirect('/admin/verify-login-otp');
+        });
     } catch (error) {
-        console.error('Admin login error:', error);
-        const adminExists = await Admin.findOne({}).lean();
-        res.render('admin/login', { error: 'An error occurred', adminExists: !!adminExists });
+        console.error('Admin send OTP error:', error.message);
+        res.status(error.status || 500).render('admin/login', {
+            error: error.message || 'Could not send verification code. Please try again.',
+            title: 'Login',
+        });
     }
 });
 
 // Verify Login OTP Form (Step 2)
 router.get('/verify-login-otp', (req, res) => {
-    if (!req.session.pendingAdminLogin) {
+    const allowedEmail = getAllowedAdminEmail();
+    if (!req.session?.pendingAdminLogin || req.session.pendingAdminLogin.email !== allowedEmail) {
         return res.redirect('/admin/login');
     }
-    const email = req.session.pendingAdminLogin.email;
-    const storedData = adminOtpStore.get(email);
     res.render('admin/verify_otp', {
         error: null,
-        email,
+        notice: `A 6-digit verification code has been sent to ${allowedEmail}. Check your inbox (and spam folder).`,
+        email: allowedEmail,
         actionUrl: '/admin/verify-login-otp',
-        dev_otp: storedData ? storedData.otp : null
     });
+});
+
+// Resend Admin Login OTP
+router.post('/resend-login-otp', async (req, res) => {
+    const allowedEmail = getAllowedAdminEmail();
+    if (!req.session?.pendingAdminLogin || req.session.pendingAdminLogin.email !== allowedEmail) {
+        return res.redirect('/admin/login');
+    }
+
+    try {
+        await issueEmailOtp({
+            email: allowedEmail,
+            name: 'Admin',
+            purpose: 'admin-login',
+        });
+        res.render('admin/verify_otp', {
+            error: null,
+            notice: `A new verification code has been sent to ${allowedEmail}.`,
+            email: allowedEmail,
+            actionUrl: '/admin/verify-login-otp',
+        });
+    } catch (error) {
+        res.status(error.status || 500).render('admin/verify_otp', {
+            error: error.message || 'Could not resend verification code.',
+            notice: null,
+            email: allowedEmail,
+            actionUrl: '/admin/verify-login-otp',
+        });
+    }
 });
 
 // Verify Login OTP Action (Step 2)
 router.post('/verify-login-otp', async (req, res) => {
-    if (!req.session.pendingAdminLogin) return res.redirect('/admin/login');
-
-    const email = req.session.pendingAdminLogin.email;
-    const { otp } = req.body;
-    const storedData = adminOtpStore.get(email);
-
-    if (!storedData || Date.now() > storedData.expiresAt || storedData.otp !== otp) {
-        return res.render('admin/verify_otp', {
-            error: 'Invalid or expired OTP',
-            email,
-            actionUrl: '/admin/verify-login-otp',
-            dev_otp: storedData ? storedData.otp : null
-        });
+    const allowedEmail = getAllowedAdminEmail();
+    if (!req.session?.pendingAdminLogin || req.session.pendingAdminLogin.email !== allowedEmail) {
+        return res.redirect('/admin/login');
     }
 
-    try {
-        const admin = await Admin.findOne({ email }).lean();
-        adminOtpStore.delete(email); // Clear OTP
+    const otp = String(req.body.otp || '').trim();
 
-        req.session.admin = admin; // Promote to active admin
-        delete req.session.pendingAdminLogin; // Clear pending status
+    try {
+        await verifyEmailOtpCode({
+            email: allowedEmail,
+            otp,
+            purpose: 'admin-login',
+        });
+
+        // Ensure the single authorized Admin record exists (password is random & unused)
+        let admin = await Admin.findOne({ email: allowedEmail });
+        if (!admin) {
+            const randomPassword = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 10);
+            admin = new Admin({ email: allowedEmail, password: randomPassword, role: 'admin' });
+            await admin.save();
+        }
+
+        const safeAdmin = { _id: admin._id, email: admin.email, role: admin.role || 'admin' };
+        req.session.admin = safeAdmin;
+        delete req.session.pendingAdminLogin;
 
         req.session.save((err) => {
             if (err) console.error('Session save error:', err);
             res.redirect('/admin/dashboard');
         });
     } catch (error) {
-        res.render('admin/verify_otp', { error: 'Error during verification', email, actionUrl: '/admin/verify-login-otp', dev_otp: null });
-    }
-});
-
-
-// Signup Page
-router.get('/signup', async (req, res) => {
-    if (req.session.admin) {
-        return res.redirect('/admin/dashboard');
-    }
-    const adminExists = await Admin.findOne({}).lean();
-    if (adminExists) {
-        return res.redirect('/admin/login');
-    }
-    res.render('admin/signup', { error: null });
-});
-
-// Signup Action (Step 1 -> Sends OTP)
-router.post('/signup', async (req, res) => {
-    const { email, password } = req.body;
-    try {
-        const existingAnyAdmin = await Admin.findOne({}).lean();
-        if (existingAnyAdmin) {
-            return res.redirect('/admin/login'); // Enforce single admin only
-        }
-
-        const existingAdmin = await Admin.findOne({ email }).lean();
-        if (existingAdmin) {
-            return res.render('admin/signup', { error: 'Email already exists' });
-        }
-
-        const otp = generateOtp();
-        const expiresAt = Date.now() + 5 * 60 * 1000;
-        adminOtpStore.set(email, { otp, expiresAt });
-
-        req.session.pendingAdminSignup = { email, password };
-        req.session.save((err) => {
-            if (err) console.error('Session error storing pending signup:', err);
-            res.redirect('/admin/verify-signup-otp');
-        });
-    } catch (error) {
-        res.render('admin/signup', { error: 'An error occurred during signup' });
-    }
-});
-
-// Verify Signup OTP Form (Step 2)
-router.get('/verify-signup-otp', (req, res) => {
-    if (!req.session.pendingAdminSignup) {
-        return res.redirect('/admin/signup');
-    }
-    const email = req.session.pendingAdminSignup.email;
-    const storedData = adminOtpStore.get(email);
-    res.render('admin/verify_otp', {
-        error: null,
-        email,
-        actionUrl: '/admin/verify-signup-otp',
-        dev_otp: storedData ? storedData.otp : null
-    });
-});
-
-// Verify Signup OTP Action (Step 2)
-router.post('/verify-signup-otp', async (req, res) => {
-    if (!req.session.pendingAdminSignup) return res.redirect('/admin/signup');
-
-    const { email, password } = req.session.pendingAdminSignup;
-    const { otp } = req.body;
-    const storedData = adminOtpStore.get(email);
-
-    if (!storedData || Date.now() > storedData.expiresAt || storedData.otp !== otp) {
-        return res.render('admin/verify_otp', {
-            error: 'Invalid or expired OTP',
-            email,
-            actionUrl: '/admin/verify-signup-otp',
-            dev_otp: storedData ? storedData.otp : null
+        res.status(error.status || 400).render('admin/verify_otp', {
+            error: error.message || 'Invalid or expired verification code.',
+            notice: null,
+            email: allowedEmail,
+            actionUrl: '/admin/verify-login-otp',
         });
     }
-
-    try {
-        const hashedPassword = await bcrypt.hash(password, 10);
-        const admin = new Admin({ email, password: hashedPassword });
-        await admin.save();
-
-        adminOtpStore.delete(email);
-        delete req.session.pendingAdminSignup;
-
-        req.session.save((err) => {
-            if (err) console.error('Session error clearing pending signup:', err);
-            res.redirect('/admin/login');
-        });
-    } catch (error) {
-        res.render('admin/verify_otp', { error: 'Error making account', email, actionUrl: '/admin/verify-signup-otp', dev_otp: null });
-    }
 });
+
+// Disable admin signup — only the single allowlisted Gmail may access /admin
+router.get('/signup', (req, res) => res.redirect('/admin/login'));
+router.post('/signup', (req, res) => res.redirect('/admin/login'));
+router.get('/verify-signup-otp', (req, res) => res.redirect('/admin/login'));
+router.post('/verify-signup-otp', (req, res) => res.redirect('/admin/login'));
 
 // Logout
 router.get('/logout', (req, res) => {

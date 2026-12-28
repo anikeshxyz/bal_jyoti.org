@@ -15,8 +15,8 @@
             <div class="auth-icon" style="background: var(--primary-light); color: var(--primary-color);">
                 <i class="fas fa-shield-halved"></i>
             </div>
-            <h2 class="auth-title">Two-Step Verification</h2>
-            <p class="auth-subtitle">Confirm the code sent to your email.</p>
+            <h2 class="auth-title">Email Verification</h2>
+            <p class="auth-subtitle">Enter the 6-digit code sent to <strong><%= email %></strong>.</p>
         </div>
 
         <% if (error) { %>
@@ -26,9 +26,10 @@
             </div>
         <% } %>
 
-        <% if (dev_otp) { %>
-            <div style="background: rgba(245, 158, 11, 0.1); border: 1px dashed var(--accent-color); color: var(--accent-color); padding: 1rem; border-radius: 1rem; font-size: 0.85rem; margin-bottom: 2rem; text-align: center;">
-                <i class="fas fa-bug" style="margin-right: 5px;"></i> <b>DEV_MODE:</b> Verification code is <code style="font-weight: 800; font-size: 1.1rem; margin-left: 5px;"><%= dev_otp %></code>
+        <% if (typeof notice !== 'undefined' && notice) { %>
+            <div style="background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.35); color: #065f46; padding: 0.85rem 1rem; border-radius: 0.75rem; font-size: 0.875rem; margin-bottom: 1.5rem; text-align: center;">
+                <i class="fas fa-check-circle" style="margin-right: 6px;"></i>
+                <span><%= notice %></span>
             </div>
         <% } %>
 
@@ -37,8 +38,18 @@
                 <label>6-Digit Verification Code</label>
                 <div style="position: relative;">
                     <i class="fas fa-key" style="position: absolute; left: 1.25rem; top: 1rem; color: var(--text-muted);"></i>
-                    <input type="text" name="otp" class="form-control" required placeholder="000000" maxlength="6" 
-                        style="padding-left: 3rem; font-family: 'Space Mono', monospace; font-size: 1.25rem; letter-spacing: 0.5rem; font-weight: 700;">
+                    <input
+                        type="text"
+                        name="otp"
+                        class="form-control"
+                        required
+                        inputmode="numeric"
+                        autocomplete="one-time-code"
+                        pattern="\d{6}"
+                        placeholder="000000"
+                        maxlength="6"
+                        style="padding-left: 3rem; font-family: 'Space Mono', monospace; font-size: 1.25rem; letter-spacing: 0.5rem; font-weight: 700;"
+                    >
                 </div>
             </div>
 
@@ -47,9 +58,15 @@
             </button>
         </form>
 
+        <form action="/admin/resend-login-otp" method="POST" style="margin-top: 1rem; text-align: center;">
+            <button type="submit" style="background: none; border: none; color: var(--primary-color); font-weight: 600; font-size: 0.9rem; cursor: pointer;">
+                <i class="fas fa-rotate-right" style="margin-right: 5px;"></i> Resend Code
+            </button>
+        </form>
+
         <div class="auth-footer">
-            <span style="color: var(--text-muted); font-size: 0.95rem;">Mistake in email?</span>
-            <a href="/admin/login" class="auth-link" style="margin-left: 0.5rem;">Start over</a>
+            <span style="color: var(--text-muted); font-size: 0.95rem;">Need to restart?</span>
+            <a href="/admin/login" class="auth-link" style="margin-left: 0.5rem;">Back to Login</a>
         </div>
     </div>
 

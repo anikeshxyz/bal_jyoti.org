@@ -16,7 +16,7 @@ export const AuthProvider = ({ children }) => {
         checkUserLoggedIn();
     }, []);
 
-    // ── Check if user is already logged in (via JWT cookie) ───────────────────
+    // ── Check if user is already logged in (via HTTP-only JWT cookie) ──────────
     const checkUserLoggedIn = async () => {
         try {
             const res = await axios.get(`${API_URL}/api/users/check-auth`, {
@@ -48,35 +48,58 @@ export const AuthProvider = ({ children }) => {
         }
     };
 
-    // ── STEP 1: Send OTP via Fast2SMS ──────────────────────────────────────────
-    const sendOtp = async (mobile) => {
+    // ── Send Email OTP (login or signup) ───────────────────────────────────────
+    const sendOtp = async (email, options = {}) => {
         try {
-            const res = await axios.post(`${API_URL}/api/users/send-otp`, { mobile });
-            return { 
-                success: true, 
-                message: res.data.message || "OTP sent successfully", 
-                devOtp: res.data.devOtp 
+            const payload = {
+                email,
+                purpose: options.purpose || "login",
+                ...(options.name ? { name: options.name } : {}),
+                ...(options.mobile ? { mobile: options.mobile } : {}),
+            };
+            const res = await axios.post(`${API_URL}/api/users/send-otp`, payload);
+            return {
+                success: true,
+                message: res.data.message || "Verification code sent to your email.",
+                resendCooldownSeconds: res.data.resendCooldownSeconds || 30,
             };
         } catch (error) {
-            console.error("[AuthContext] sendOtp error:", error.response?.data?.message || error.message);
-            return { 
-                success: false, 
-                message: error.response?.data?.message || error.message || "Failed to send OTP" 
+            return {
+                success: false,
+                message: error.response?.data?.message || error.message || "Failed to send verification code.",
             };
         }
     };
 
-    // ── STEP 1b: Resend OTP ────────────────────────────────────────────────────
-    const resendOtp = async (mobile) => {
-        return sendOtp(mobile);
+    // ── Resend Email OTP ───────────────────────────────────────────────────────
+    const resendOtp = async (email, options = {}) => {
+        try {
+            const payload = {
+                email,
+                purpose: options.purpose || "login",
+                ...(options.name ? { name: options.name } : {}),
+                ...(options.mobile ? { mobile: options.mobile } : {}),
+            };
+            const res = await axios.post(`${API_URL}/api/users/resend-otp`, payload);
+            return {
+                success: true,
+                message: res.data.message || "New verification code sent to your email.",
+                resendCooldownSeconds: res.data.resendCooldownSeconds || 30,
+            };
+        } catch (error) {
+            return {
+                success: false,
+                message: error.response?.data?.message || error.message || "Failed to resend verification code.",
+            };
+        }
     };
 
-    // ── STEP 2: Verify Fast2SMS OTP + Backend Login ────────────────────────────
-    const loginWithOtp = async (mobile, otp) => {
+    // ── Verify Email OTP + Login ───────────────────────────────────────────────
+    const loginWithOtp = async (email, otp) => {
         try {
             const res = await axios.post(
                 `${API_URL}/api/users/verify-otp`,
-                { mobile, otp },
+                { email, otp },
                 { withCredentials: true }
             );
             setUser(res.data.user);
@@ -84,15 +107,17 @@ export const AuthProvider = ({ children }) => {
         } catch (error) {
             return {
                 success: false,
-                message: error.response?.data?.message || error.message || "OTP verification failed"
+                message: error.response?.data?.message || error.message || "Verification failed.",
             };
         }
     };
 
-    // ── Signup: Send OTP (same as sendOtp) ────────────────────────────────────
-    const sendSignupOtp = async (mobile) => sendOtp(mobile);
+    // ── Signup: Send Email OTP ─────────────────────────────────────────────────
+    const sendSignupOtp = async ({ email, name, mobile }) => {
+        return sendOtp(email, { purpose: "signup", name, mobile });
+    };
 
-    // ── Signup: Verify Fast2SMS OTP + Backend Account Creation ───────────────
+    // ── Signup: Verify Email OTP + Create Account + Sign In ────────────────────
     const signup = async (userData) => {
         try {
             const res = await axios.post(
@@ -100,11 +125,14 @@ export const AuthProvider = ({ children }) => {
                 userData,
                 { withCredentials: true }
             );
+            if (res.data.user) {
+                setUser(res.data.user);
+            }
             return { success: true, message: res.data.message };
         } catch (error) {
             return {
                 success: false,
-                message: error.response?.data?.message || error.message || "Signup failed"
+                message: error.response?.data?.message || error.message || "Signup failed.",
             };
         }
     };

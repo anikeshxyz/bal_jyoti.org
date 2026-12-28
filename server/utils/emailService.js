@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import nodemailer from 'nodemailer';
 import bcrypt from 'bcryptjs';
 
@@ -5,24 +6,45 @@ import bcrypt from 'bcryptjs';
 // Reused across calls to avoid recreating the SMTP connection every time.
 
 let _transporter = null;
+let _transporterKey = null;
+
+export const isEmailConfigured = () => {
+    return Boolean(process.env.EMAIL_USER?.trim() && process.env.EMAIL_PASS?.trim());
+};
 
 const getTransporter = () => {
-    if (_transporter) return _transporter;
+    const user = process.env.EMAIL_USER?.trim();
+    const pass = process.env.EMAIL_PASS?.replace(/\s+/g, '').trim();
+    const host = process.env.SMTP_HOST?.trim();
+    const port = process.env.SMTP_PORT ? Number(process.env.SMTP_PORT) : undefined;
+    const secure = process.env.SMTP_SECURE === 'true';
 
-    if (!process.env.EMAIL_USER || !process.env.EMAIL_PASS) {
+    if (!user || !pass) {
         throw new Error('EMAIL_USER and EMAIL_PASS must be set in environment variables.');
     }
 
-    _transporter = nodemailer.createTransport({
-        service: 'gmail',
-        auth: {
-            user: process.env.EMAIL_USER,
-            pass: process.env.EMAIL_PASS,
-        },
-        connectionTimeout: 10000, // 10 seconds — prevents hanging
-        greetingTimeout: 10000,
-    });
+    const key = `${user}|${host || 'gmail'}|${port || ''}|${secure}`;
+    if (_transporter && _transporterKey === key) return _transporter;
 
+    if (host) {
+        _transporter = nodemailer.createTransport({
+            host,
+            port: port || (secure ? 465 : 587),
+            secure,
+            auth: { user, pass },
+            connectionTimeout: 10000,
+            greetingTimeout: 10000,
+        });
+    } else {
+        _transporter = nodemailer.createTransport({
+            service: 'gmail',
+            auth: { user, pass },
+            connectionTimeout: 10000,
+            greetingTimeout: 10000,
+        });
+    }
+
+    _transporterKey = key;
     return _transporter;
 };
 
@@ -135,7 +157,7 @@ export const sendOrderReceiptEmail = async (userEmail, userName, order) => {
 export const generateEmailOtp = async (user) => {
     if (!user) throw new Error('generateEmailOtp: user must not be null/undefined');
 
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    const otp = crypto.randomInt(100000, 1000000).toString();
     
     // Security: store a bcrypt hash of the OTP instead of plain text.
     const salt = await bcrypt.genSalt(10);
@@ -148,11 +170,11 @@ export const generateEmailOtp = async (user) => {
 /**
  * Sends a styled OTP email to the user.
  */
-export const sendEmailOtp = async (userEmail, userName, otp) => {
+export const sendEmailOtp = async (userEmail, userName, otp, options = {}) => {
     try {
         // Guard: missing env vars
-        if (!process.env.EMAIL_USER || !process.env.EMAIL_PASS) {
-            console.log('Skipping OTP email: EMAIL_USER and EMAIL_PASS not configured in .env');
+        if (!isEmailConfigured()) {
+            console.warn('Skipping OTP email: EMAIL_USER and EMAIL_PASS not configured in .env');
             return false;
         }
 
@@ -162,12 +184,32 @@ export const sendEmailOtp = async (userEmail, userName, otp) => {
             return false;
         }
 
+        const { purpose = 'verify-email', ttlMinutes = 10 } = options;
+        const subjectMap = {
+            login: 'Your Bal Jyoti login verification code',
+            signup: 'Verify your email to create your Bal Jyoti account',
+            'verify-email': 'Your Bal Jyoti email verification code',
+            'admin-login': 'Your Bal Jyoti Admin verification code',
+        };
+        const headingMap = {
+            login: 'Use the code below to sign in to your account.',
+            signup: 'Use the code below to verify your email and finish creating your account.',
+            'verify-email': 'Use the code below to verify your email address.',
+            'admin-login': 'Use the code below to sign in to the Bal Jyoti Admin Portal.',
+        };
+
         const transporter = getTransporter();
+
+        const safeName = String(userName || 'there')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
 
         const mailOptions = {
             from: `"Bal Jyoti" <${process.env.EMAIL_USER}>`,
             to: userEmail,
-            subject: `${otp} is your Bal Jyoti email verification code`,
+            subject: subjectMap[purpose] || subjectMap['verify-email'],
             html: `
             <div style="font-family: Arial, sans-serif; max-width: 500px; margin: 0 auto; color: #333;">
                 <div style="text-align: center; padding: 30px 0 20px;">
@@ -176,20 +218,20 @@ export const sendEmailOtp = async (userEmail, userName, otp) => {
                 </div>
 
                 <div style="background: #f9f9f9; border-radius: 16px; padding: 36px 32px; text-align: center; margin-bottom: 24px;">
-                    <p style="font-size: 16px; color: #555; margin: 0 0 8px;">Hi ${userName ?? 'there'},</p>
+                    <p style="font-size: 16px; color: #555; margin: 0 0 8px;">Hi ${safeName},</p>
                     <p style="font-size: 15px; color: #555; margin: 0 0 28px; line-height: 1.6;">
-                        Use the code below to verify your email address.<br/>
-                        This code expires in <strong>10 minutes</strong>.
+                        ${headingMap[purpose] || headingMap['verify-email']}<br/>
+                        This code expires in <strong>${ttlMinutes} minutes</strong>.
                     </p>
 
                     <div style="display: inline-block; background: #fff; border: 2px dashed #1a5b3a;
-                                border-radius: 12px; padding: 20px 40px; margin: 0 auto;">
-                        <span style="font-size: 42px; font-weight: 900; letter-spacing: 14px; color: #1a5b3a;
+                                border-radius: 12px; padding: 20px 36px; margin: 0 auto;">
+                        <span style="font-size: 38px; font-weight: 900; letter-spacing: 12px; color: #1a5b3a;
                                      font-family: 'Courier New', monospace;">${otp}</span>
                     </div>
 
                     <p style="font-size: 12px; color: #aaa; margin-top: 24px; margin-bottom: 0;">
-                        If you didn't request this, you can safely ignore this email.
+                        Do not share this code with anyone. If you didn't request this, you can safely ignore this email.
                     </p>
                 </div>
 
@@ -204,7 +246,7 @@ export const sendEmailOtp = async (userEmail, userName, otp) => {
         console.log('OTP email sent: %s', info.messageId);
         return true;
     } catch (error) {
-        console.error('Error sending OTP email:', error);
+        console.error('Error sending OTP email:', error.message);
         return false;
     }
 };

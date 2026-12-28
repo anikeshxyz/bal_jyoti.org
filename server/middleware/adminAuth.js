@@ -1,8 +1,17 @@
+const getAllowedAdminEmail = () =>
+    (process.env.ADMIN_ALLOWED_EMAIL || 'anikeshraj001@gmail.com').trim().toLowerCase();
+
 export const protect = (req, res, next) => {
-    if (req.session && req.session.admin) {
-        next();
-    } else {
-        console.log(`[Admin Auth] No session found, redirecting to login. Session ID: ${req.sessionID}`);
-        res.redirect('/admin/login');
+    const allowedEmail = getAllowedAdminEmail();
+    const sessionEmail = req.session?.admin?.email?.trim().toLowerCase();
+
+    if (req.session && req.session.admin && sessionEmail === allowedEmail) {
+        return next();
     }
+
+    if (req.session && req.session.admin && sessionEmail !== allowedEmail) {
+        delete req.session.admin;
+    }
+
+    return res.redirect('/admin/login');
 };

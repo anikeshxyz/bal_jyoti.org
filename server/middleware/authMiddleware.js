@@ -20,8 +20,10 @@ export const protect = async (req, res, next) => {
     try {
         const decoded = jwt.verify(token, process.env.JWT_SECRET || 'secret');
 
-        // Find user by ID embedded in token, excluding password
-        const user = await User.findById(decoded.id).select('-password').lean();
+        // Find user by ID embedded in token, excluding password and verification tokens
+        const user = await User.findById(decoded.id)
+            .select('-password -emailVerificationToken -emailVerificationExpires')
+            .lean();
 
         if (!user) {
             return res.status(401).json({ success: false, message: 'Not authorized, user not found' });
