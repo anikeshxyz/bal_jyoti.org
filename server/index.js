@@ -82,6 +82,11 @@ app.use('/api', cors({
 }));
 
 // ─── BODY PARSERS ─────────────────────────────────────────────────────────────
+// Capture raw body for Razorpay webhook HMAC verification before JSON parsing
+app.use('/api/orders/razorpay/webhook', express.raw({ type: 'application/json', limit: '100kb' }), (req, res, next) => {
+    if (Buffer.isBuffer(req.body)) req.rawBody = req.body;
+    next();
+});
 app.use(express.json({ limit: '10kb' }));
 app.use(express.urlencoded({ extended: true, limit: '10kb' }));
 app.use(cookieParser());
@@ -114,7 +119,7 @@ app.use(helmet({
 // Custom sanitizers to avoid Express 5 "read-only property" crashes
 
 const sanitizeMongo = (obj) => {
-    if (obj && typeof obj === 'object') {
+    if (obj && typeof obj === 'object' && !Buffer.isBuffer(obj)) {
         for (const key in obj) {
             if (key.startsWith('$') || key.includes('.')) {
                 delete obj[key];
@@ -126,6 +131,7 @@ const sanitizeMongo = (obj) => {
 };
 
 const deepXssClean = (value) => {
+    if (Buffer.isBuffer(value)) return value;
     if (typeof value === 'string') return xssLib(value);
     if (Array.isArray(value)) return value.map(deepXssClean);
     if (value && typeof value === 'object' && !(value instanceof Date)) {
@@ -206,8 +212,8 @@ app.use((req, res, next) => {
     if (req.query) sanitizeMongo(req.query);
     if (req.params) sanitizeMongo(req.params);
 
-    // 2. Sanitize for XSS (only body is safely replaceable in Express 5)
-    if (req.body) {
+    // 2. Sanitize for XSS (only body is safely replaceable in Express 5; skip raw Buffers)
+    if (req.body && !Buffer.isBuffer(req.body)) {
         try {
             req.body = deepXssClean(req.body);
         } catch (e) {

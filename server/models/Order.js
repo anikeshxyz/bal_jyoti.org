@@ -62,6 +62,7 @@ const orderSchema = new mongoose.Schema({
         id: { type: String },
         status: { type: String },
         update_time: { type: String },
+        razorpay_order_id: { type: String, index: true },
     },
     paidAt: {
         type: Date,

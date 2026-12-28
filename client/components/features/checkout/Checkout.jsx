@@ -157,7 +157,7 @@ export default function Checkout() {
                         prefill: {
                             name: user.name || "",
                             email: user.email || "",
-                            contact: user.phone || "",
+                            contact: user.mobile || user.phone || "",
                         },
                         theme: { color: "#3395FF" },
                         // Explicitly request UPI + QR — Razorpay will show it if enabled on account
